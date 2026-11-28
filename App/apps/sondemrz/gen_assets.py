@@ -47,4 +47,11 @@ a.const("ATT_REC", ATT_REC)
 # CORDIC atan(2^-i), in centi-arcseconds, loaded into the overlay decoder.
 a.raw("MRZ_ARC", b"".join(struct.pack("<I", round(math.degrees(math.atan(2.0 ** -i)) * 360000.0))
                            for i in range(24)))
+blob = open(os.path.join(HERE, "..", "sonde_usb.bin"), "rb").read()
+if len(blob) > 512:
+    raise SystemExit("sonde_usb.bin exceeds 512 bytes")
+if len(blob) % 4:
+    blob += b"\0" * (4 - len(blob) % 4)
+a.raw("USB_BLOB", blob)
+a.const("USB_BLOB_LEN", len(blob))
 a.main()

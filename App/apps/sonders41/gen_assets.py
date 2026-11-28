@@ -53,4 +53,11 @@ MASK = bytes.fromhex(
     "F7 76 82 7F 07 99 A2 2C 93 7C 30 63 F5 10 2E 61 "
     "D0 BC B4 B6 06 AA F4 23 78 6E 3B AE BF 7B 4C C1")
 a.raw("RS41_TAB", struct.pack(f"<{len(ARC)}I", *ARC) + MASK)
+blob = open(os.path.join(HERE, "..", "sonde_usb.bin"), "rb").read()
+if len(blob) > 512:
+    raise SystemExit("sonde_usb.bin exceeds 512 bytes")
+if len(blob) % 4:
+    blob += b"\0" * (4 - len(blob) % 4)
+a.raw("USB_BLOB", blob)
+a.const("USB_BLOB_LEN", len(blob))
 a.main()

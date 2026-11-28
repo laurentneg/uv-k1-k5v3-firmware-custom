@@ -49,7 +49,7 @@ void *memcpy(void *d, const void *s, size_t n)
 #define GUARD_LO (850u * 48000u)
 #define GUARD_W (70u * 48000u)
 #define LED_STEP (FS / 10u)
-#define CFG_MAGIC 0x22u   /* 0x21: saved without the offset, back to the defaults */
+#define CFG_MAGIC 0x23u   /* 0x22: saved without the USB flag, back to the defaults */
 #define BEEP_X 47u
 #define SPK_X 59u
 #define BEEP_HZ 1536u
@@ -59,7 +59,7 @@ void *memcpy(void *d, const void *s, size_t n)
 
 /* As saved: cfg_save takes it from g after each key. offSteps is a word:
  * Thumb-1 has no ldrsb with an immediate offset. */
-typedef struct { uint8_t magic, spk, beep, att; int32_t offSteps; } app_cfg_t;
+typedef struct { uint8_t magic, spk, beep, att, usb; int32_t offSteps; } app_cfg_t;
 
 /* Words, then bytes, then halfwords, the frame last: every byte field stays
  * within ldrb's 0..31 immediate offsets; the config, with its word, sits
@@ -82,35 +82,28 @@ uint64_t __aeabi_idivmod(int32_t n, int32_t d){ return g.A->idivmod(n, d); }
 uint64_t __aeabi_idiv(int32_t n, int32_t d) __attribute__((alias("__aeabi_idivmod")));
 
 static char *put(char *o, const char *s){ while (*s) *o++ = *s++; return o; }
-static unsigned subu(uint32_t *v, uint32_t d){ unsigned q = 0; while (*v >= d) { *v -= d; q++; } return q; }
 /* The resident formatter (API level 3). One local stub keeps every call a
  * plain bl: the service lies past the ldr immediate range of the table. */
 __attribute__((noinline))
 static char *puti(char *o, int32_t v){ return g.A->append_i32(o, v); }
-/* "48.8000N" from centi-arcseconds (360000 per degree), rounded to 0.0001 deg. */
+/* putPos and put1 live in the asset blob: the overlay has no room for them
+ * next to the USB sender. run() copies that blob and calls it. */
+static char *run(uint32_t op, uint32_t a0, uint32_t a1);
+__attribute__((noinline))
 static char *putPos(char *o, int32_t s, char pos, char neg)
 {
-    uint32_t a = (uint32_t)(s < 0 ? -s : s) + 18u;
-    o = puti(o, subu(&a, 360000u)); *o++ = '.';
-    for (unsigned k = 0; k < 4u; k++) { a *= 10u; *o++ = (char)('0' + subu(&a, 360000u)); }
-    *o++ = s < 0 ? neg : pos;
-    return o;
+    return run(1u | ((uint32_t)(uint8_t)pos << 8) | ((uint32_t)(uint8_t)neg << 16),
+               (uint32_t)(uintptr_t)o, (uint32_t)s);
 }
+__attribute__((noinline))
 static char *putFreq(char *o, uint32_t f)
 {
-    uint16_t mhz = 0; f += 50u;
-    while (f >= 100000u) { f -= 100000u; mhz++; }
-    o = puti(o, mhz); *o++ = '.';
-    *o++ = (char)('0' + subu(&f, 10000u));
-    *o++ = (char)('0' + subu(&f, 1000u));
-    *o++ = (char)('0' + subu(&f, 100u));
-    return o;
+    return run(3u, (uint32_t)(uintptr_t)o, f);
 }
+__attribute__((noinline))
 static char *put1(char *o, int32_t v10)
 {
-    if (v10 < 0) { *o++ = '-'; v10 = -v10; }
-    o = puti(o, v10 / 10); *o++ = '.'; *o++ = (char)('0' + v10 % 10);
-    return o;
+    return run(2u, (uint32_t)(uintptr_t)o, (uint32_t)v10);
 }
 /* Vertical speed: +5.2, -35.1; whole m/s from 100 m/s on (-105), so the ALT
  * row stays within its 18 columns at any altitude. */
@@ -227,6 +220,27 @@ static void attCycle(int8_t dir)
     g.A->delay_ms(ATT_SETTLE);
 }
 
+/* Map frame and the formatters. The code lives in the assets (the overlay is
+ * full). serial_* runs only after key 6 arms cfg.usb, and only on a new fix:
+ * the first call locks K5Viewer until the app returns. */
+__attribute__((noinline))
+static char *run(uint32_t op, uint32_t a0, uint32_t a1)
+{
+    uint32_t code[USB_BLOB_LEN / 4u];
+    g.A->asset_read(USB_BLOB, code, USB_BLOB_LEN);
+    return ((char *(*)(const app_api_t *, uint32_t, uint32_t, uint32_t))
+            ((uintptr_t)code | 1u))(g.A, op, a0, a1);
+}
+/* serial_* runs only after key 6 arms cfg.usb, and only on a new fix. */
+static void sendUsb(void)
+{
+    if (!g.cfg.usb || (g.info.flags & SONDE_HAS_POS) == 0u)
+        return;
+    if ((g.info.flags & SONDE_HAS_ALT) == 0u)
+        g.info.alt_m = 0;
+    run(0, (uint32_t)(uintptr_t)g.info.id, 0);
+}
+
 /* Out of line: inlined, it adds register pressure (spills) to the sample loop. */
 __attribute__((noinline))
 static void draw(const char *s)
@@ -282,6 +296,7 @@ static void draw(const char *s)
     o = puti(str, g.rssi); o = put(o, s + T_DBM);
     tiny(str, (uint8_t)(128u - (unsigned)(o - str) * 4u), 43, o);
     o = put(str, s + T_FRAME); o = puti(o, g.nOk);
+    if (g.cfg.usb) o = put(o, " USB");
     tiny(str, 0, 49, o);
     /* Right-aligned: each label record starts with its x. */
     g.A->asset_read((uint16_t)(ATT_LBL + g.cfg.att * ATT_REC), str, ATT_REC);
@@ -306,6 +321,7 @@ static bool handleKey(uint8_t key)
         case APP_KEY_3: attCycle(reverse ? -1 : 1); break;
         case APP_KEY_4: g.cfg.offSteps = 0; tune(); break;
         case APP_KEY_5: g.cfg.beep ^= 1u; break;
+        case APP_KEY_6: g.cfg.usb ^= 1u; break;
         default: break;
     }
     g.A->cfg_save(&g.cfg.magic, sizeof g.cfg);   /* each key: kept across a switch-off */
@@ -370,6 +386,7 @@ static void listen(const char *ui)
             /* The beep blocks and relocks the RX: here, between frames, after
              * the redraw, and the slot end below resyncs the sample clock. */
             if (wantUi && g.cfg.beep) decodeBeep();
+            if (wantUi) sendUsb();
             wantUi = false;
             /* Key scans and UI work span sample periods; resume from now. */
             decm20_rearm(&m20);
@@ -400,7 +417,7 @@ void app_main(const app_api_t *api)
     if (g.cfg.magic != CFG_MAGIC || g.cfg.att >= ATT_COUNT ||   /* erased or junk */
         (uint32_t)(g.cfg.offSteps + OFF_MAX) > 2u * OFF_MAX) {
         g.cfg.magic = CFG_MAGIC;
-        g.cfg.spk = g.cfg.beep = 0;
+        g.cfg.spk = g.cfg.beep = g.cfg.usb = 0;
         g.cfg.att = 3u;
         g.cfg.offSteps = 0;
     }

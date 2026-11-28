@@ -4,7 +4,7 @@ set -euo pipefail
 
 APP="$(basename "$PWD")"
 APP_NAME="Sonde M10"
-APP_VER="0.7"
+APP_VER="0.7.f4alt"
 APP_API_MIN=3
 APP_VMA=${APP_VMA:-0x20000280}
 OUT="${APP_NAME// /}"
@@ -19,6 +19,10 @@ LDFLAGS="-nostdlib -nostartfiles -T app.ld -Wl,--defsym,APP_VMA=${APP_VMA} \
   -Wl,--gc-sections -Wl,-Map=${APP}.map -Wl,--build-id=none -Wl,--no-warn-rwx-segments"
 
 rm -f ./*.app ./*.elf ./*.bin
+"$CC" -mcpu=cortex-m0plus -mthumb -Os -fno-jump-tables -std=gnu11 -ffreestanding -fno-builtin -fno-common \
+  -nostdlib -nostartfiles -T ../sonde_usb_blob.ld ../sonde_usb_blob.c -o ../sonde_usb_blob.elf
+"$OBJCOPY" -O binary ../sonde_usb_blob.elf ../sonde_usb.bin
+rm -f ../sonde_usb_blob.elf
 
 step() { printf '\r  🔨 %-13s [%d/4] %-8s' "$APP_NAME" "$1" "$2"; }
 trap 'printf "\r  ❌ %-13s build failed            \n" "$APP_NAME"' ERR

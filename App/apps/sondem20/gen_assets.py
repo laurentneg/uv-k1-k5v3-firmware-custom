@@ -84,4 +84,11 @@ for k in range(T_N):
 a.u16("TEMP_TAB", tab)
 a.const("T_N", T_N)
 a.const("T_OFS10", -T_MIN * 10)
+blob = open(os.path.join(HERE, "..", "sonde_usb.bin"), "rb").read()
+if len(blob) > 512:
+    raise SystemExit("sonde_usb.bin exceeds 512 bytes")
+if len(blob) % 4:
+    blob += b"\0" * (4 - len(blob) % 4)
+a.raw("USB_BLOB", blob)
+a.const("USB_BLOB_LEN", len(blob))
 a.main()
