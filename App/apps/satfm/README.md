@@ -57,8 +57,8 @@ the squelch.
 
 During the pass the screen shows the time since MENU (`AOS`), the time left
 (`EOS`), the corrected RX and TX frequencies, the CTCSS, the squelch and the
-two shifts in hertz (`R` follows the sign of the downlink correction, `T` the
-uplink). UP / DOWN change the squelch directly, and holding the key repeats.
+two shifts in hertz (`R` is added to the downlink, `T` to the uplink, so the
+signs are opposite). UP / DOWN change the squelch directly, and holding the key repeats.
 `END` means the duration has elapsed: the correction stays at its final value
 until EXIT. `DENY` means the radio refused the transmission (`tx_state`).
 
@@ -96,8 +96,11 @@ That 10 Hz shift is then rounded to the nearest kilohertz before it is
 programmed (500 Hz rounds away from zero). A retune is audible, and the 10 Hz
 step happens often enough to be heard on every update, so registers `0x38`
 and `0x39` are written only when the rounded kilohertz changes. Register
-`0x30` is restarted so the new word is latched. The screen shows that same
-rounded frequency. Nothing is written to the channel memory. PTT calls
+`0x30` is restarted so the new word is latched. The screen keeps the exact
+frequency: the digits down to 1 kHz are bold, and the last two (100 Hz and
+10 Hz) stay in the normal face, together with the exact `R` and `T` shifts,
+so the calculation can be checked while the radio is still on the previous
+kilohertz. Nothing is written to the channel memory. PTT calls
 `tx_prepare`, which loads the channel uplink and the channel tone, then the
 app overwrites the frequency and the tone: `0x51 = 0` clears CTCSS, and
 `0x51 = 0x9040` with the `0x07` control word of `BK4819_SetCTCSSFrequency`

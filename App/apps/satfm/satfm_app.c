@@ -162,11 +162,16 @@ static int16_t pass_cos(void)
     return satfm_cos_q15(pass_ms(), duration_ms(), g.quad);
 }
 
-/* The kilohertz the LO will actually sit on. The 10 Hz shift stays in the
- * curve; only this rounded value is programmed and shown. */
+/* The kilohertz the LO will actually sit on. The screen keeps the 10 Hz
+ * value, so the running calculation stays visible between retunes. */
 static int32_t pass_shift(uint32_t freq)
 {
     return satfm_round_khz(satfm_shift_10hz(freq, pass_cos()));
+}
+
+static int32_t exact_shift(uint32_t freq)
+{
+    return satfm_shift_10hz(freq, pass_cos());
 }
 
 static bool storage_read(uint32_t addr, void *buf, uint32_t n)
@@ -541,7 +546,10 @@ static void poll_key(uint8_t key)
     g.held = key;
 }
 
-/* start == end keeps UI_PrintStringSmall left-aligned. */
+/* start == end keeps UI_PrintStringSmall left-aligned. The small font is
+ * 6 px plus 1 px of spacing, and each glyph is drawn one pixel in. */
+#define CHAR_PITCH 7u
+
 static void row(char *s, char *end, uint8_t line, bool hot)
 {
     *end = 0;
@@ -551,14 +559,39 @@ static void row(char *s, char *end, uint8_t line, bool hot)
         A->print_normal(s, 0, 0, line);
 }
 
+/* Kilohertz and above in bold, the last two digits (100 Hz and 10 Hz) in
+ * the normal face. Those two are the part the synthesizer has not stepped. */
+static void row_freq(char *s, char *end, uint8_t line)
+{
+    uint8_t n = 0;
+    uint8_t cut;
+    char saved;
+
+    *end = 0;
+    while (s[n])
+        n++;
+    cut = n > 2u ? (uint8_t)(n - 2u) : n;
+    saved = s[cut];
+    s[cut] = 0;
+    A->print_bold(s, 0, 0, line);
+    s[cut] = saved;
+    if (cut < n)
+        A->print_normal(s + cut, (uint8_t)(cut * CHAR_PITCH), 0, line);
+}
+
 static void status(uint16_t state)
 {
     char a[TEXT_MAX], b[TEXT_MAX];
     text(a, T_SAT);
     text(b, state);
+    uint8_t n = 0;
     A->status_clear();
-    A->print_tiny(a, 1, 0, true, false);
-    A->print_tiny(b, 40, 0, true, false);
+    while (a[n])
+        n++;
+    /* fill true draws the pixels. false clears them, which left the bar blank.
+     * The inverse title is placed one pixel down; the state uses that same row. */
+    A->print_inverse(a, 2, 0, true, true, (uint8_t)(2u + (uint16_t)n * 4u));
+    A->print_tiny(b, 36, 1, true, true);
     A->draw_battery();
 }
 
@@ -617,8 +650,8 @@ static void draw_pass(void)
     uint32_t elapsed = A->ticks_ms() - g.t0;
     uint32_t dur = duration_ms();
     uint32_t left = elapsed >= dur ? 0u : dur - elapsed;
-    int32_t rxShift = pass_shift(g.rx);
-    int32_t txShift = pass_shift(g.tx);
+    int32_t rxShift = exact_shift(g.rx);
+    int32_t txShift = exact_shift(g.tx);
     o = put_text(line, T_AOS);
     o = put_clock(o, elapsed > dur ? dur : elapsed);
     row(line, o, 0, false);
@@ -627,10 +660,10 @@ static void draw_pass(void)
     row(line, o, 1, false);
     o = put_text(line, T_RX);
     o = put_freq(o, satfm_rx_10hz(g.rx, rxShift));
-    row(line, o, 2, false);
+    row_freq(line, o, 2);
     o = put_text(line, T_TX);
     o = put_freq(o, satfm_tx_10hz(g.tx, txShift));
-    row(line, o, 3, false);
+    row_freq(line, o, 3);
     o = put_text(line, T_CT);
     o = put_tone(o);
     row(line, o, 4, false);
@@ -641,7 +674,7 @@ static void draw_pass(void)
     o = put_delta(line + 1, rxShift);
     *o++ = ' ';
     *o++ = 'T';
-    o = put_delta(o, txShift);
+    o = put_delta(o, -txShift);   /* the uplink is programmed the other way */
     row(line, o, 6, false);
 }
 

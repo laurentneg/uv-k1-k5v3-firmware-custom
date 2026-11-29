@@ -42,7 +42,7 @@ if quad[0] != 32767 or quad[64] != 0 or quad[32] != 23170:
     sys.exit(f"cosine quadrant endpoints changed: {quad[0]}, {quad[32]}, {quad[64]}")
 
 a = Assets("SATFM")
-a.text("T_SAT", "SAT")
+a.text("T_SAT", "Sat FM")
 a.text("T_RX", "RX ")
 a.text("T_TX", "TX ")
 a.text("T_CT", "CT ")

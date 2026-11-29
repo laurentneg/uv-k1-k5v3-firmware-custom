@@ -62,9 +62,9 @@ squelch.
 
 Pendant le passage, l’écran montre le temps depuis MENU (`AOS`), le temps
 restant (`EOS`), les fréquences RX et TX corrigées, le CTCSS, le squelch et
-les deux décalages en hertz (`R` a le signe de la descente, `T` celui de la
-montée). Haut / bas règlent le squelch directement, et maintenir la touche
-répète le pas. `END` signifie que la durée est écoulée : la correction reste
+les deux décalages en hertz (`R` est ajouté à la descente, `T` à la montée,
+donc les signes sont opposés). Haut / bas règlent le squelch directement,
+et maintenir la touche répète le pas. `END` signifie que la durée est écoulée : la correction reste
 à sa valeur finale jusqu’à EXIT. `DENY` signifie que le poste a refusé
 l’émission (`tx_state`).
 
@@ -103,8 +103,11 @@ plus proche avant d’être programmé (500 Hz s’arrondit en s’éloignant de
 zéro). On entend chaque réaccord, et le pas de 10 Hz revient assez souvent
 pour s’entendre à chaque mise à jour : les registres `0x38` et `0x39` ne sont
 donc écrits que lorsque ce kilohertz arrondi change. Le registre `0x30` est
-relancé pour prendre en compte le nouveau mot. L’écran affiche cette même
-fréquence arrondie. Rien n’est écrit dans la mémoire des canaux. Le PTT
+relancé pour prendre en compte le nouveau mot. L’écran garde la fréquence
+exacte : les chiffres jusqu’au kilohertz sont en gras, et les deux derniers
+(100 Hz et 10 Hz) restent en texte normal, avec les décalages `R` et `T`
+exacts, pour contrôler le calcul pendant que le poste est encore sur le
+kilohertz précédent. Rien n’est écrit dans la mémoire des canaux. Le PTT
 appelle `tx_prepare`, qui charge la montée et la tonalité du canal, puis
 l’application réécrit la fréquence et la tonalité : `0x51 = 0` coupe le
 CTCSS, et `0x51 = 0x9040` avec le mot de contrôle `0x07` de
