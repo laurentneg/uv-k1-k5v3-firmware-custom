@@ -56,13 +56,16 @@ void *memcpy(void *d, const void *s, size_t n)
 #define ATT_SETTLE 40
 
 /* As saved: cfg_save takes it from g after each key. offSteps is a word:
- * Thumb-1 has no ldrsb with an immediate offset. */
+ * Thumb-1 has no ldrsb with an immediate offset. beep bit 0 is the decode
+ * beep, bit 1 the USB position line (sonde_usb.h). */
 typedef struct { uint8_t magic, spk, beep, att; int32_t offSteps; } app_cfg_t;
 
 /* Words, then bytes, then halfwords, the frame last: every byte field stays
  * within ldrb's 0..31 immediate offsets; the config, with its word, sits
- * among the words. */
-static struct {
+ * among the words. The record lives on app_main's stack, addressed by r7.
+ * app_main saves the caller's r7 and restores it on the way out; API calls
+ * and interrupt handlers preserve it in between. */
+typedef struct {
     const app_api_t *A;
     uint32_t vfoFreq;
     uint32_t tFrame;          /* cycles_48mhz at the last decoded frame */
@@ -72,7 +75,10 @@ static struct {
     int16_t rssi;
     uint16_t nOk, ledCnt;
     sonde_info_t info;
-} g;
+} app_state_t;
+register app_state_t *gp asm("r7");
+#define g (*gp)
+_Static_assert(sizeof(app_state_t) % 4u == 0u, "stack state is cleared by words");
 
 uint64_t __aeabi_uidivmod(uint32_t n, uint32_t d){ return g.A->uidivmod(n, d); }
 uint64_t __aeabi_uidiv(uint32_t n, uint32_t d) __attribute__((alias("__aeabi_uidivmod")));
@@ -85,6 +91,7 @@ static unsigned subu(uint32_t *v, uint32_t d){ unsigned q = 0; while (*v >= d) {
  * plain bl: the service lies past the ldr immediate range of the table. */
 __attribute__((noinline))
 static char *puti(char *o, int32_t v){ return g.A->append_i32(o, v); }
+#include "../sonde_usb.h"
 /* "48.8000N" from centi-arcseconds (360000 per degree), rounded to 0.0001 deg. */
 static char *putPos(char *o, int32_t s, char pos, char neg)
 {
@@ -215,7 +222,7 @@ static void draw(const char *s)
     g.A->display_clear(); g.A->status_clear();
     g.A->draw_battery();
     g.A->print_inverse(s + T_TITLE, 2, 0, true, true, (uint8_t)(2u + T_TITLE_CHARS * 4u));
-    if (g.cfg.beep) g.A->asset_read(BMP_SIGNAL, g.A->status_line + BEEP_X, ICON_W);
+    if (g.cfg.beep & SONDE_BEEP) g.A->asset_read(BMP_SIGNAL, g.A->status_line + BEEP_X, ICON_W);
     if (g.fArm || g.cfg.spk)
         g.A->asset_read(g.fArm ? BMP_F : BMP_SPK, g.A->status_line + SPK_X, ICON_W);
 
@@ -250,8 +257,6 @@ static void draw(const char *s)
         if (o != str) emit(str, o, 4);
         g.A->print_bold(in->id, 0, 0, 0);
     }
-    for (unsigned x = 0; x < 128u; x += 2u) g.A->fb[5][x] = 0x01u;   /* row 5 still blank */
-
     o = putFreq(str, g.vfoFreq + (uint32_t)(g.cfg.offSteps * STEP_10HZ));
     if (g.cfg.offSteps) {
         *o++ = ' '; if (g.cfg.offSteps > 0) *o++ = '+';
@@ -261,6 +266,7 @@ static void draw(const char *s)
     o = puti(str, g.rssi); o = put(o, s + T_DBM);
     tiny(str, (uint8_t)(128u - (unsigned)(o - str) * 4u), 43, o);
     o = put(str, s + T_FRAME); o = puti(o, g.nOk);
+    if (g.cfg.beep & SONDE_USB) o = put(o, s + T_USB);
     tiny(str, 0, 49, o);
     /* Right-aligned: each label record starts with its x. */
     g.A->asset_read((uint16_t)(ATT_LBL + g.cfg.att * ATT_REC), str, ATT_REC);
@@ -284,7 +290,8 @@ static bool handleKey(uint8_t key)
             break; }
         case APP_KEY_3: attCycle(reverse ? -1 : 1); break;
         case APP_KEY_4: g.cfg.offSteps = 0; tune(); break;
-        case APP_KEY_5: g.cfg.beep ^= 1u; break;
+        case APP_KEY_5: g.cfg.beep ^= SONDE_BEEP; break;
+        case APP_KEY_6: g.cfg.beep ^= SONDE_USB; break;
         default: break;
     }
     g.A->cfg_save(&g.cfg.magic, sizeof g.cfg);   /* each key: kept across a switch-off */
@@ -343,12 +350,14 @@ static void listen(const char *ui)
             g.rssi = g.A->rssi_dbm();
             g.A->battery_sample();       /* yields the capture's ADC itself */
             draw(ui);
+            /* Before blit_full: screen dump timeout clears DTR; see sonde_usb.h. */
+            if (wantUi) usbPos();
             g.A->blit_status();
             g.A->blit_full();
             g.A->backlight_on();
             /* The beep blocks and relocks the RX: here, between frames, after
              * the redraw, and the slot end below resyncs the sample clock. */
-            if (wantUi && g.cfg.beep) decodeBeep();
+            if (wantUi && (g.cfg.beep & SONDE_BEEP)) decodeBeep();
             wantUi = false;
             /* Key scans and UI work span sample periods; resume from now. */
             decm10_rearm(&m10);
@@ -364,6 +373,10 @@ __attribute__((section(".text.entry"), used))
 void app_main(const app_api_t *api)
 {
     char ui[UI_SIZE] __attribute__((aligned(4)));
+    app_state_t *const caller = gp;
+    app_state_t st;
+    gp = &st;
+    for (uint32_t *w = (uint32_t *)&st; w < (uint32_t *)(&st + 1); w++) *w = 0;
     g.A = api; g.prevKey = APP_KEY_INVALID; api->led(false);
     api->asset_read(0, ui, UI_SIZE);
 
@@ -398,4 +411,5 @@ void app_main(const app_api_t *api)
     api->set_af(APP_AF_MUTE);
     api->audio_path(false);
     api->led(false);
+    gp = caller;
 }

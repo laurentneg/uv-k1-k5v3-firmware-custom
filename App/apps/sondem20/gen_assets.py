@@ -20,6 +20,7 @@ UI = [
     ("T_HDG", "m/s HDG "),
     ("T_DBM",    "dBm"),
     ("T_KHZ",    "kHz"),
+    ("T_USB",    " USB"),
 ]
 a = Assets("SONDE_M20")
 ui_size = 0

@@ -58,13 +58,18 @@ void *memcpy(void *d, const void *s, size_t n)
 #define ATT_SETTLE 40
 
 /* As saved: cfg_save takes it from g after each key. offSteps is a word:
- * Thumb-1 has no ldrsb with an immediate offset. */
+ * Thumb-1 has no ldrsb with an immediate offset. beep bit 0 is the decode
+ * beep, bit 1 the USB position line (sonde_usb.h). */
 typedef struct { uint8_t magic, spk, beep, att; int32_t offSteps; } app_cfg_t;
 
 /* Words, then bytes, then halfwords, the frame last: every byte field stays
  * within ldrb's 0..31 immediate offsets; the config, with its word, sits
- * among the words. */
-static struct {
+ * among the words.
+ * The record lives on app_main's stack, addressed by r7. A GCC global
+ * register is not saved by the prologue, so app_main copies the caller's r7
+ * and writes it back on the way out. API calls and the firmware's interrupt
+ * handlers preserve it in between. That keeps this block out of the 4 KiB. */
+typedef struct {
     const app_api_t *A;
     uint32_t vfoFreq;
     uint32_t tFrame;          /* cycles_48mhz at the last decoded frame */
@@ -74,7 +79,10 @@ static struct {
     int16_t rssi;
     uint16_t nOk, ledCnt;
     sonde_info_t info;
-} g;
+} app_state_t;
+register app_state_t *gp asm("r7");
+#define g (*gp)
+_Static_assert(sizeof(app_state_t) % 4u == 0u, "stack state is cleared by words");
 
 uint64_t __aeabi_uidivmod(uint32_t n, uint32_t d){ return g.A->uidivmod(n, d); }
 uint64_t __aeabi_uidiv(uint32_t n, uint32_t d) __attribute__((alias("__aeabi_uidivmod")));
@@ -82,11 +90,14 @@ uint64_t __aeabi_idivmod(int32_t n, int32_t d){ return g.A->idivmod(n, d); }
 uint64_t __aeabi_idiv(int32_t n, int32_t d) __attribute__((alias("__aeabi_idivmod")));
 
 static char *put(char *o, const char *s){ while (*s) *o++ = *s++; return o; }
+__attribute__((noinline))
 static unsigned subu(uint32_t *v, uint32_t d){ unsigned q = 0; while (*v >= d) { *v -= d; q++; } return q; }
 /* The resident formatter (API level 3). One local stub keeps every call a
  * plain bl: the service lies past the ldr immediate range of the table. */
 __attribute__((noinline))
 static char *puti(char *o, int32_t v){ return g.A->append_i32(o, v); }
+#define SONDE_K5_FRAME
+#include "../sonde_usb.h"
 /* "48.8000N" from centi-arcseconds (360000 per degree), rounded to 0.0001 deg. */
 static char *putPos(char *o, int32_t s, char pos, char neg)
 {
@@ -232,13 +243,14 @@ __attribute__((noinline))
 static void draw(const char *s)
 {
     char str[34]; char *o;
+    const app_api_t *A = g.A;
     const sonde_info_t *in = &g.info;
-    g.A->display_clear(); g.A->status_clear();
-    g.A->draw_battery();
-    g.A->print_inverse(s + T_TITLE, 2, 0, true, true, (uint8_t)(2u + T_TITLE_CHARS * 4u));
-    if (g.cfg.beep) g.A->asset_read(BMP_SIGNAL, g.A->status_line + BEEP_X, ICON_W);
+    A->display_clear(); A->status_clear();
+    A->draw_battery();
+    A->print_inverse(s + T_TITLE, 2, 0, true, true, (uint8_t)(2u + T_TITLE_CHARS * 4u));
+    if (g.cfg.beep & SONDE_BEEP) A->asset_read(BMP_SIGNAL, A->status_line + BEEP_X, ICON_W);
     if (g.fArm || g.cfg.spk)
-        g.A->asset_read(g.fArm ? BMP_F : BMP_SPK, g.A->status_line + SPK_X, ICON_W);
+        A->asset_read(g.fArm ? BMP_F : BMP_SPK, A->status_line + SPK_X, ICON_W);
 
     if (g.nOk) {
         /* Fixed rows, the same in every sonde app: 1 the position (4 decimals,
@@ -269,10 +281,8 @@ static void draw(const char *s)
             o = put(o, s + T_RH); o = puti(o, in->rh); *o++ = '%';
         }
         if (o != str) emit(str, o, 4);
-        g.A->print_bold(in->id, 0, 0, 0);
+        A->print_bold(in->id, 0, 0, 0);
     }
-    for (unsigned x = 0; x < 128u; x += 2u) g.A->fb[5][x] = 0x01u;   /* row 5 still blank */
-
     o = putFreq(str, g.vfoFreq + (uint32_t)(g.cfg.offSteps * STEP_10HZ));
     if (g.cfg.offSteps) {
         *o++ = ' '; if (g.cfg.offSteps > 0) *o++ = '+';
@@ -282,10 +292,11 @@ static void draw(const char *s)
     o = puti(str, g.rssi); o = put(o, s + T_DBM);
     tiny(str, (uint8_t)(128u - (unsigned)(o - str) * 4u), 43, o);
     o = put(str, s + T_FRAME); o = puti(o, g.nOk);
+    if (g.cfg.beep & SONDE_USB) o = put(o, s + T_USB);
     tiny(str, 0, 49, o);
     /* Right-aligned: each label record starts with its x. */
-    g.A->asset_read((uint16_t)(ATT_LBL + g.cfg.att * ATT_REC), str, ATT_REC);
-    g.A->print_tiny(str + 1, (uint8_t)str[0], 49, false, true);
+    A->asset_read((uint16_t)(ATT_LBL + g.cfg.att * ATT_REC), str, ATT_REC);
+    A->print_tiny(str + 1, (uint8_t)str[0], 49, false, true);
 }
 
 /* One new key press (EXIT and a successful GeoNav handoff leave listen). */
@@ -305,7 +316,8 @@ static bool handleKey(uint8_t key)
             break; }
         case APP_KEY_3: attCycle(reverse ? -1 : 1); break;
         case APP_KEY_4: g.cfg.offSteps = 0; tune(); break;
-        case APP_KEY_5: g.cfg.beep ^= 1u; break;
+        case APP_KEY_5: g.cfg.beep ^= SONDE_BEEP; break;
+        case APP_KEY_6: g.cfg.beep ^= SONDE_USB; break;
         default: break;
     }
     g.A->cfg_save(&g.cfg.magic, sizeof g.cfg);   /* each key: kept across a switch-off */
@@ -316,11 +328,12 @@ __attribute__((noinline))
 static void listen(const char *ui)
 {
     decm20_t m20;
+    const app_api_t *A = g.A;
     decm20_init(&m20);
     /* The two per-sample services, held in registers: their table slots lie
      * past the ldr immediate range. */
-    uint32_t (*const clk)(void) = g.A->cycles_48mhz;
-    uint16_t (*const sample)(void) = g.A->af_capture_sample;
+    uint32_t (*const clk)(void) = A->cycles_48mhz;
+    uint16_t (*const sample)(void) = A->af_capture_sample;
     uint32_t next = clk();
     unsigned cnt = 0, refresh = 0;
     bool wantUi = false;
@@ -335,7 +348,7 @@ static void listen(const char *ui)
                 sensors(&info);
                 g.info = info;
                 g.nOk++;
-                g.led = 3u; g.ledCnt = 0; g.A->led(true);
+                g.led = 3u; g.ledCnt = 0; A->led(true);
                 g.tFrame = clk(); g.track = true;
                 wantUi = true;
             }
@@ -344,14 +357,14 @@ static void listen(const char *ui)
         /* No poll in ST_DATA: get_key alone exceeds one sample period. */
         if (decm20_busy(&m20)) continue;
         if (g.led && ++g.ledCnt >= LED_STEP) {
-            g.ledCnt = 0; g.led--; g.A->led(g.led & 1u);
+            g.ledCnt = 0; g.led--; A->led(g.led & 1u);
         }
         if (!wantUi) {
             if (++cnt < KEY_EVERY) continue;
             if (g.track && (uint32_t)(clk() - g.tFrame - GUARD_LO) < GUARD_W) continue;
         }
         cnt = 0;
-        uint8_t key = g.A->get_key();
+        uint8_t key = A->get_key();
         bool keyUi = key != g.prevKey && key != APP_KEY_INVALID;
         g.prevKey = key;
         if (keyUi) {
@@ -361,15 +374,19 @@ static void listen(const char *ui)
         if ((uint32_t)(clk() - g.tFrame) > TRACK_CYC) g.track = false;
         if (wantUi || keyUi || (!g.track && ++refresh >= REFRESH_POLLS)) {
             refresh = 0;
-            g.rssi = g.A->rssi_dbm();
-            g.A->battery_sample();       /* yields the capture's ADC itself */
+            g.rssi = A->rssi_dbm();
+            A->battery_sample();       /* yields the capture's ADC itself */
             draw(ui);
-            g.A->blit_status();
-            g.A->blit_full();
-            g.A->backlight_on();
+            /* Before blit_full: a K5Viewer screen dump can time out and clear
+             * DTR, after which serial_write refuses the position. Claiming the
+             * port here also freezes K5Viewer for the rest of this run. */
+            if (wantUi) usbPos();
+            A->blit_status();
+            A->blit_full();
+            A->backlight_on();
             /* The beep blocks and relocks the RX: here, between frames, after
              * the redraw, and the slot end below resyncs the sample clock. */
-            if (wantUi && g.cfg.beep) decodeBeep();
+            if (wantUi && (g.cfg.beep & SONDE_BEEP)) decodeBeep();
             wantUi = false;
             /* Key scans and UI work span sample periods; resume from now. */
             decm20_rearm(&m20);
@@ -385,6 +402,10 @@ __attribute__((section(".text.entry"), used))
 void app_main(const app_api_t *api)
 {
     char ui[UI_SIZE] __attribute__((aligned(4)));
+    app_state_t *const caller = gp;
+    app_state_t st;
+    gp = &st;
+    for (uint32_t *w = (uint32_t *)&st; w < (uint32_t *)(&st + 1); w++) *w = 0;
     g.A = api; g.prevKey = APP_KEY_INVALID; api->led(false);
     api->asset_read(0, ui, UI_SIZE);
 
@@ -419,4 +440,5 @@ void app_main(const app_api_t *api)
     api->set_af(APP_AF_MUTE);
     api->audio_path(false);
     api->led(false);
+    gp = caller;
 }

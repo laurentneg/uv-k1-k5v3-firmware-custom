@@ -23,6 +23,7 @@ UI = [
     ("T_FRAME", "FRAME "),
     ("T_DBM", "dBm"),
     ("T_KHZ", "kHz"),
+    ("T_USB", " USB"),
 ]
 a = Assets("SONDE_RS41")
 ui_size = 0
